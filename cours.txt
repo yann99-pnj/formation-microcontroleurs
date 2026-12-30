@@ -1,0 +1,379 @@
+@part La puce | Ce qu'il y a dedans, et comment on lui parle.
+# puce | La puce | Un ordinateur entier dans un boîtier
+lead: Un microcontrôleur coûte moins d'un café. Il contient un processeur, de la mémoire, des convertisseurs et des minuteurs. Aucun système d'exploitation : tu es seul maître à bord.
+but: Situer chaque bloc de la puce et comprendre comment le programme les touche.
+prep: Les bases du C. La formation Arduino est un bon départ, pas une obligation.
+## Les trois mémoires
+@table Mémoire | ATmega328P | Rôle | Sans courant
+Flash | 32 Ko | Le programme et les constantes | Gardée
+SRAM | 2 Ko | Les variables, la pile | Perdue
+EEPROM | 1 Ko | Tes réglages, octet par octet | Gardée
+@end
+La flash accepte environ 10 000 écritures, l'EEPROM 100 000. Écrire en EEPROM dix fois par seconde la détruit en moins de trois heures.
+## Processeur et périphériques travaillent en même temps
+C'est l'idée la plus importante du cours. Le processeur exécute tes lignes, une par une. À côté, les **périphériques** vivent leur vie : le minuteur compte, l'ADC convertit, l'UART envoie ses bits. Le processeur leur donne un ordre, puis fait autre chose.
+@flow Processeur::donne l'ordre, repart travailler | Périphérique::exécute seul, sans aide | Drapeau::passe à 1 quand c'est fini | Interruption::rappelle le processeur
+Un débutant **attend** le périphérique. Un ingénieur le laisse travailler.
+## Comment leur parler ?
+Chaque périphérique a des **registres** : des cases mémoire à des adresses spéciales. Écrire dans la case `PORTB` ne range pas un nombre, cela **change la tension** de huit broches.
+@sim hero
+Allume quelques bits et lis la ligne de C correspondante. Voilà tout le langage du matériel.
+## Et le STM32 ?
+@table | ATmega328P | STM32F103
+Cœur | AVR, 8 bits | ARM Cortex-M3, 32 bits
+Horloge | 16 MHz | 72 MHz
+SRAM | 2 Ko | 20 Ko
+Tension | 5 V | 3,3 V
+Registres à configurer | Une centaine | Bien plus
+Horloge des périphériques | Toujours là | **À activer un par un**
+@end
+Les idées sont les mêmes. L'oubli classique sur STM32 : ne pas allumer l'horloge du périphérique (registre `RCC`). Il reste alors muet, sans message d'erreur.
+? Pourquoi ranger un grand tableau de constantes en flash plutôt qu'en SRAM ? | Il y a 16 fois plus de flash. Sur AVR, on utilise `PROGMEM` et `pgm_read_byte`, car la flash a son propre espace d'adresses.
+? Ton programme plante au hasard après l'ajout d'un tableau de 1500 octets. Pourquoi ? | Il ne reste que 500 octets pour la pile et les autres variables. La pile écrase le tableau, sans aucun avertissement.
+# registres | Registres | Des bits et des broches
+lead: Changer un bit sans toucher aux sept autres. Quatre opérations suffisent, et tu les utiliseras toute ta vie.
+but: Lire et écrire un bit, configurer une broche.
+prep: La puce. Savoir compter en binaire.
+## Les quatre gestes
+@table Je veux | J'écris | Pourquoi ça marche
+Mettre le bit n à 1 | `R |= (1 << n);` | OU avec 1 donne 1, OU avec 0 ne change rien
+Mettre le bit n à 0 | `R &= ~(1 << n);` | ET avec 0 donne 0, ET avec 1 ne change rien
+Inverser le bit n | `R ^= (1 << n);` | OU exclusif avec 1 inverse
+Lire le bit n | `if (R & (1 << n))` | Tous les autres bits sont effacés
+@end
+`1 << n` fabrique un nombre avec un seul 1, à la place n. On l'appelle un **masque**.
+## Les trois registres d'un port
+- `DDRB` : la direction. 0 = entrée, 1 = sortie.
+- `PORTB` : en sortie, la tension. En **entrée**, un 1 active la résistance de tirage interne (20 à 50 kΩ vers le +).
+- `PINB` : ce que les broches valent vraiment, lu à l'instant.
+@code 01_registres.c
+La dernière ligne montre le bug le plus courant : un `=` à la place de `|=`. Le programme compile, la LED s'allume, et le bouton cesse de marcher.
+## La limite électrique
+Une broche fournit 20 mA en usage normal, 40 mA au grand maximum, et 200 mA pour toute la puce. Un moteur, un relais ou un ruban de LED passent **toujours** par un transistor.
+> **Sur STM32**, le registre `BSRR` met ou efface un bit en **une seule** écriture. Avec `|=`, le processeur lit, modifie, puis écrit : une interruption peut se glisser au milieu et voir son travail effacé. Sur AVR, `PORTB |= (1 << 5)` devient une seule instruction, donc sans danger, si le masque est une constante.
+? `PORTD = 0b00101100`. Que fait `PORTD &= ~((1 << 3) | (1 << 5))` ? | Il efface les bits 3 et 5 : `0b00000100`.
+? Une entrée non reliée donne des valeurs au hasard. Remède ? | Elle « flotte » et capte les parasites. Active le tirage interne, ou ajoute une résistance.
+# chaine | Compiler | Du fichier C à la puce
+lead: Un bouton « Téléverser » cache cinq étapes. Quand quelque chose casse, il vaut mieux les connaître.
+but: Compiler à la main et lire la taille d'un programme.
+prep: Registres.
+## Cinq étapes
+@flow Compiler::chaque .c devient un .o | Lier::on assemble et on place en mémoire | .elf::le programme et ses noms | .hex::les octets seuls | Écrire::avrdude, par USB ou ISP
+@snippet Terminal
+avr-gcc -mmcu=atmega328p -DF_CPU=16000000UL -Os -Wall prog.c -o prog.elf
+avr-size prog.elf
+avr-objcopy -O ihex prog.elf prog.hex
+avrdude -c arduino -p m328p -P COM3 -b 115200 -U flash:w:prog.hex
+@end
+- `-mmcu` choisit la puce : adresses des registres et taille des mémoires.
+- `-Os` optimise la taille. `-Wall` affiche les avertissements : **lis-les tous**.
+- `F_CPU` ne règle **pas** l'horloge. Il dit au programme à quelle vitesse la puce tourne déjà. Faux, et tous tes délais sont faux.
+## Lire avr-size
+`text` est en flash. `data` compte **deux fois** : en flash pour sa valeur de départ, en SRAM pour vivre. `bss` contient les variables à zéro, en SRAM seulement.
+Le tachymètre du projet 1 donne `text 2296, data 36, bss 17` : 2332 octets de flash et 53 de SRAM, sans compter la pile.
+## Les fusibles
+Ces réglages gravés hors du programme choisissent l'horloge et le démarrage. Un mauvais réglage d'horloge rend la puce muette : il faut alors lui fournir une horloge externe. Vérifie deux fois avec un calculateur de fusibles.
+## Tester sans carte
+Les programmes C de ce cours ont été compilés avec `avr-gcc` et exécutés dans **simavr**, qui fait tourner le vrai binaire instruction par instruction. Les nombres de cycles affichés viennent de là. Le fichier `banc_essai.c` simule ce qui est branché autour de la puce pour les projets.
+? `text 30100, data 1800, bss 400` sur un ATmega328P. Est-ce bon ? | Flash : 31 900 sur 32 768, mais l'amorceur Arduino en prend 512 : ça passe de justesse. SRAM : 2200 sur 2048 : impossible.
+@part Le temps | Compter, réagir, moduler.
+# minuteurs | Minuteurs | Compter sans y penser
+lead: `delay(1000)` paralyse la puce pendant 16 millions de cycles. Un minuteur compte tout seul, et te prévient.
+but: Régler un minuteur pour une fréquence donnée.
+prep: Registres.
+## Un compteur branché sur l'horloge
+À chaque coup d'horloge, `TCNT` augmente de 1. On ralentit avec un **diviseur** (1, 8, 64, 256, 1024). En mode **CTC**, il repart de zéro quand il atteint `OCR`, et lève un drapeau :
+= f = \frac{F_{CPU}}{\text{diviseur}\times(OCR+1)}
+Pourquoi $+1$ ? De 0 à 249, il y a 250 pas.
+@sim minuteur
+**Méthode.** Pour 1 kHz : $16\,000\,000/1000 = 16\,000$ cycles. Trop pour 8 bits. Avec le diviseur 64 : 250, donc $OCR = 249$. Exact. Choisis le **plus petit** diviseur qui tient : la précision est meilleure.
+@table Minuteur | Taille | Utilisé par Arduino pour
+0 | 8 bits | `millis`, `delay`, PWM 5 et 6
+1 | 16 bits | Bibliothèque Servo, PWM 9 et 10
+2 | 8 bits | `tone`, PWM 3 et 11
+@end
+## Une horloge, et un chronomètre
+@code 02_minuteur.c
+- L'interruption augmente `ms` mille fois par seconde. Le programme principal reste libre.
+- `millisecondes()` coupe les interruptions le temps de copier quatre octets (leçon suivante).
+- Le minuteur 1, sans diviseur, mesure le coût de n'importe quelle ligne, au cycle près.
+**Regarde les coûts.** Une division 32 bits prend 627 cycles, près de 40 µs. L'addition de deux octets, 7 cycles, lectures en mémoire comprises. Sur une puce 8 bits sans unité flottante, le choix du type n'est pas un détail.
+## Attendre sans bloquer
+@snippet Trois rythmes dans la même boucle
+if (millisecondes() - t_led >= 500)  { t_led += 500;  PORTB ^= (1 << PB5); }
+if (millisecondes() - t_mesure >= 20) { t_mesure += 20; mesurer(); }
+if (caractere_recu())                  traiter();
+@end
+Écris `maintenant - avant >= delai`, jamais `maintenant >= avant + delai`. La soustraction reste juste quand le compteur déborde, au bout de 49 jours.
+? Quel réglage pour 50 Hz avec le minuteur 1 ? | $320\,000$ cycles. Diviseur 8 : 40 000, qui tient dans 16 bits. $OCR1A = 39\,999$.
+? Pourquoi `t_led += 500` et pas `t_led = millisecondes()` ? | Avec le second, chaque petit retard s'ajoute au précédent. Avec le premier, le rythme moyen reste exact.
+# interruptions | Interruptions | Être dérangé au bon moment
+lead: Tu lis un livre, le téléphone sonne. Tu poses un marque-page, tu réponds, tu reprends. Une interruption, c'est cela, avec un marque-page parfait.
+but: Écrire une interruption courte et partager des données sans les casser.
+prep: Minuteurs.
+## Ce qui se passe
+@flow Événement::front, fin de comptage, octet reçu | Marque-page::l'adresse est posée sur la pile | Routine ISR::ton code, court | Retour::le programme reprend, sans rien savoir
+Trois conditions : l'événement est autorisé dans son registre, les interruptions sont ouvertes (`sei()`), la routine existe avec le bon nom. Un nom mal écrit, et la puce **redémarre** à chaque événement.
+## Les trois règles
+- **Courte.** Pendant l'ISR, les autres attendent. On note l'événement, on traite dans la boucle. Jamais de `printf` ni de `delay`.
+- **`volatile`** sur chaque variable partagée. Sans lui, le compilateur garde une copie dans un registre et ne voit jamais le changement : `while (!pret) {}` tourne pour toujours.
+- **Protéger** les données de plus d'un octet.
+@code 03_interruption.c
+## La lecture coupée en deux
+Une puce 8 bits lit un nombre de 32 bits en **quatre fois**. Si l'interruption frappe entre deux lectures, on obtient la moitié d'un ancien nombre et la moitié d'un nouveau. Ici, 899 lectures fausses sur 20 000 : plus de 4 %. Avec `cli()` et `sei()` autour de la copie, zéro.
+> **Pourquoi ce bug est terrible.** Dans un vrai projet, l'interruption est plus rare : l'erreur arrive une fois par jour. `volatile` ne protège **pas** contre elle.
+Dans une fonction, préfère sauver `SREG` puis le restaurer : si les interruptions étaient déjà coupées, `sei()` les rouvrirait par erreur.
+## La latence
+19 cycles, un peu plus d'une microseconde, entre le changement de broche et la première ligne utile. Une partie est fixe, l'autre sert à sauver les registres. Plus l'ISR est compliquée, plus elle en sauve.
+## Sur Cortex-M
+Le contrôleur NVIC gère des **priorités** : une interruption urgente peut en couper une autre. Sur AVR, non : la première arrivée finit, puis la plus petite adresse passe d'abord.
+? Une ISR dure 200 µs et arrive toutes les 100 µs. Que se passe-t-il ? | Le programme principal n'avance presque plus et des événements sont perdus. Il faut la raccourcir ou espacer les événements.
+? `volatile uint8_t n;` et `n++` dans la boucle, `n = 0` dans l'ISR. Risque ? | `n++` lit, ajoute, écrit. Si l'ISR passe au milieu, sa remise à zéro est effacée. Il faut protéger, même sur un octet.
+# pwm | PWM | Doser avec du tout ou rien
+lead: Une broche ne connaît que 0 et 5 volts. En l'allumant 30 % du temps, très vite, le moteur croit recevoir 1,5 volt.
+but: Régler fréquence et rapport cyclique, et commander un servo.
+prep: Minuteurs.
+## Le principe
+Le minuteur monte de 0 à `TOP`. La broche vaut 1 tant que `TCNT` est sous `OCR`. Le rapport cyclique est $OCR/TOP$, et la tension moyenne en découle. Le processeur n'intervient **jamais**.
+@sim pwm
+## Choisir la fréquence
+@table Charge | Fréquence | Pourquoi
+LED | Plus de 200 Hz | L'œil ne voit pas le clignotement
+Moteur CC | 1 à 20 kHz | Plus bas : à-coups. Au-dessus de 18 kHz : inaudible
+Chauffage | 1 Hz ou moins | Très lent de nature
+Servo | 50 Hz | Imposé par son électronique
+@end
+**Compromis** : avec une horloge fixe, monter la fréquence réduit le nombre de pas. À 16 MHz et 20 kHz, il reste 800 pas. À 1 MHz, 16.
+## Un servo, sans bibliothèque
+Il attend une impulsion de 1 à 2 ms toutes les 20 ms. C'est la **durée** qui compte, pas le rapport. Avec le minuteur 1 et le diviseur 8, un pas vaut 0,5 µs :
+@snippet Servo sur la broche 9
+DDRB  |= (1 << PB1);
+ICR1   = 39999;                                   // 20 ms : TOP choisi librement
+TCCR1A = (1 << COM1A1) | (1 << WGM11);            // PWM rapide, TOP = ICR1
+TCCR1B = (1 << WGM13) | (1 << WGM12) | (1 << CS11);
+OCR1A  = 3000;                                    // 1,5 ms : position centrale
+@end
+> **Couper un moteur** crée une surtension : il se comporte comme une bobine. Une **diode de roue libre** est obligatoire, sinon le transistor meurt.
+? PWM 8 bits rapide, diviseur 64, 16 MHz. Fréquence ? | $16\cdot10^6/(64\times256) = 977$ Hz. C'est la PWM des broches 5 et 6 de l'Uno.
+? Servo : quelle valeur d'OCR1A pour 1,2 ms ? | $1200/0{,}5 = 2400$.
+@part Le monde extérieur | Mesurer, dialoguer, économiser.
+# adc | ADC | Transformer une tension en nombre
+lead: Le convertisseur compare ta tension à une référence, et répond par un nombre. S'il se trompe, c'est presque toujours la faute de la référence ou du montage.
+but: Configurer l'ADC et obtenir une mesure fiable.
+prep: Registres.
+## La formule
+= N = \frac{V}{V_{ref}}\times1023 \qquad V = N\times\frac{V_{ref}}{1023}
+@sim adc
+Sur 10 bits et 5 V, une marche vaut 4,9 mV. Le convertisseur procède par **dichotomie** : plus que la moitié ? plus que le quart restant ? Dix questions, dix bits.
+## Les réglages
+- **Référence** (`REFS`) : AVCC, 1,1 V interne, ou broche AREF.
+- **Horloge** : entre 50 et 200 kHz pour garder 10 bits. À 16 MHz, diviseur 128, soit 125 kHz.
+- **Canal** (`MUX`).
+@code 04_adc.c
+Une conversion prend 13 coups de l'horloge de l'ADC : $13/125\,000 = 104$ µs. Environ 9600 mesures par seconde, pas plus.
+Le programme fait une chose élégante : il mesure la référence interne **en prenant l'alimentation comme règle**, puis retourne la formule. La puce connaît alors sa propre tension de pile. (La référence varie de ±10 % d'une puce à l'autre : à étalonner une fois.)
+## Quatre erreurs de montage
+- **Source trop résistante.** L'ADC charge un petit condensateur. Au-delà de 10 kΩ, il n'a pas le temps. Ajoute un suiveur ou 100 nF.
+- **Référence bruyante.** Si l'alimentation bouge quand un moteur démarre, la mesure bouge.
+- **Changer de canal** : la première mesure garde une trace de l'ancien. Jette-la.
+- **Dépasser** la tension d'alimentation : la broche meurt. Diviseur et résistance série.
+? N = 614 avec une référence de 5 V. Tension ? | $614\times5/1023 = 3{,}0$ V.
+? Capteur LM35 (10 mV par degré), de 0 à 100 °C. Quelle référence ? | 1,1 V : le capteur couvre 0 à 1 V, et une marche vaut 1,1 mV, soit 0,1 °C au lieu de 0,5.
+# uart | UART | La liaison série
+lead: Deux fils, pas d'horloge commune. Comment le récepteur sait-il quand lire ? Il fait confiance à sa montre.
+but: Régler une vitesse, prévoir son erreur, recevoir sans perdre d'octets.
+prep: Interruptions.
+## Une trame
+Au repos, la ligne est à 1. Un bit de **départ** à 0 réveille le récepteur. Puis 8 bits, le plus petit d'abord, et un bit d'**arrêt** à 1. Dix bits pour un octet.
+@sim uart
+Le récepteur lit au milieu de chaque bit, en comptant avec **sa** propre horloge. Au dixième bit, l'erreur s'est accumulée. Au-delà de 4 à 5 % d'écart total, il lit le voisin.
+@code 05_uart_bauds.py
+À 115 200 bauds, le mode normal se trompe de 3,5 % : trop. Avec `U2X`, 2,1 % : acceptable. **250 000 bauds est exact** à 16 MHz : un chiffre rond pour l'humain n'est pas rond pour la puce.
+## Recevoir : le tampon circulaire
+Un octet arrive toutes les 87 µs à 115 200 bauds. Si le programme est occupé, il est écrasé. La solution : l'interruption range chaque octet dans un **tampon circulaire**, et le programme le vide quand il peut. Le projet 3 l'utilise.
+> **Croise les fils** : TX vers RX. Et relie toujours les masses. Une puce 3,3 V ne supporte pas forcément du 5 V sur son RX : ajoute un diviseur.
+? Combien de temps pour envoyer 200 octets à 9600 bauds ? | 2000 bits : 208 ms. Impensable dans une boucle à 100 Hz : on envoie par interruption, ou plus vite.
+? Des caractères étranges s'affichent, mais toujours le même nombre. Diagnostic ? | Vitesses différentes, ou `F_CPU` faux.
+# bus | SPI et I2C | Parler à plusieurs puces
+lead: Un capteur, un écran, une carte mémoire, et seulement deux ou quatre fils. Deux bus dominent, avec des caractères opposés.
+but: Choisir entre SPI et I2C, lire une trame, dimensionner les résistances.
+prep: UART.
+@table | SPI | I2C
+Fils | 3, plus 1 par puce | 2 pour tout le monde
+Vitesse | 1 à 50 MHz | 100 ou 400 kHz
+Qui parle ? | Un fil de sélection par puce | Une adresse de 7 bits
+Accusé de réception | Non | Oui, à chaque octet
+Pour | Écran, carte SD, radio | Capteurs lents, nombreux
+@end
+## SPI : un échange
+Deux registres à décalage forment une boucle. À chaque coup d'horloge, un bit sort et **un bit entre**. On ne peut pas lire sans écrire : pour lire, on envoie n'importe quoi. Il faut accorder le **mode** (polarité et phase) avec la notice.
+## I2C : une conversation polie
+@code 06_i2c.py
+- **START** : SDA descend pendant que SCL est haut. C'est interdit pendant les données, donc impossible à confondre.
+- L'adresse, puis un bit : 0 pour écrire, 1 pour lire.
+- Chaque octet attend un **acquittement** : le récepteur tire SDA à 0.
+Une notice donne parfois `0x68`, parfois `0xD0` : c'est la **même** adresse, avec ou sans le bit de lecture.
+## Pourquoi des résistances ?
+Les puces savent tirer la ligne vers 0, jamais vers le haut. Les résistances de tirage la remontent, en chargeant la capacité des fils. Trop grandes, la montée est trop lente et le bus se trompe. Le tableau du programme donne le choix : **4,7 kΩ** à 100 kHz, **2,2 kΩ** pour aller vite sur un bus court.
+> **Le bus bloqué.** Si la puce maître redémarre au milieu d'un octet, le capteur garde SDA à 0, pour toujours. Remède : donner neuf coups d'horloge à la main, puis un STOP. Et ne jamais écrire une attente I2C **sans délai maximal**.
+? Deux capteurs ont la même adresse I2C. Trois solutions ? | Changer l'adresse par une broche, utiliser un second bus, ou un multiplexeur TCA9548A.
+? Lire 14 octets d'un MPU6050 à 400 kHz : combien de temps ? | Adresse, registre, adresse, 14 octets : 17 octets de 9 bits, soit 153 bits, 0,38 ms.
+# boutons | Boutons | Apprivoiser un bouton
+lead: Tu appuies une fois. La puce compte treize appuis. Elle a raison : un contact métallique rebondit.
+but: Filtrer un signal mécanique sans bloquer.
+prep: Minuteurs.
+Deux lames se touchent, rebondissent, se touchent encore, pendant 1 à 20 ms. Pour toi, un clic. Pour une puce à 16 MHz, une éternité d'événements.
+@code 08_anti_rebond.c
+**L'idée.** On lit le bouton toutes les millisecondes et on range les 8 dernières lectures dans un octet, en le décalant. L'état ne change que si les huit sont d'accord : `0xFF` ou `0x00`. Un parasite isolé ne passe jamais.
+Le prix : 8 ms de retard. Personne ne le sent.
+> **À éviter** : `delay(50)` après chaque appui, qui bloque tout, et une interruption directe sur le bouton, qui se déclenche à chaque rebond.
+La même idée sert pour un fin de course, un codeur manuel ou un détecteur de présence.
+? Le bouton rebondit pendant 15 ms. Que changer ? | Lire toutes les 2 ms : la fenêtre passe à 16 ms.
+# energie | Énergie | Dormir pour durer
+lead: Un capteur sur pile doit tenir deux ans. Le secret n'est pas de travailler moins vite. C'est de dormir presque tout le temps.
+but: Calculer une autonomie et choisir un mode de sommeil.
+prep: Interruptions.
+## Le courant moyen décide
+= I_{moy} = \frac{I_{actif}\,t_{actif} + I_{sommeil}\,t_{sommeil}}{T}
+@sim energie
+@code 07_autonomie.py
+La deuxième ligne surprend : endormir la puce d'une **carte Uno** ne sert presque à rien. Le régulateur, la puce USB et la LED consomment toujours. Pour durer, il faut la puce seule. Et regarde la dernière : dix fois plus de temps éveillé, neuf fois moins d'autonomie.
+## Les modes
+@table Mode | Courant typique | Ce qui réveille
+Actif, 16 MHz, 5 V | 12 mA |
+Repos (*idle*) | 3 mA | Tout : minuteurs, UART
+Profond (*power-down*) | Quelques µA | Broche, chien de garde
+@end
+## Réduire encore
+- Éteindre le capteur entre deux mesures, en l'alimentant par une broche.
+- Mettre les broches inutilisées en entrée avec tirage : une broche flottante consomme.
+- Baisser la tension et la fréquence : la consommation varie comme $V^2f$.
+- **Courir puis dormir** : finir vite à pleine vitesse vaut souvent mieux que travailler lentement.
+> **Mesure, ne suppose pas.** Un multimètre ne voit pas un pic de 5 ms. Utilise un analyseur de courant, ou une résistance de 1 Ω et un oscilloscope.
+## Le chien de garde
+Ce minuteur redémarre la puce si le programme ne le remet pas à zéro à temps. Il sauve d'un blocage. **Ne le nourris jamais dans une interruption** : elle continuerait de tourner même si la boucle est morte.
+? Pile de 1000 mAh, 20 µA en sommeil, 15 mA pendant 50 ms chaque minute. Autonomie ? | Actif : $15\times0{,}05/60 = 12{,}5$ µA. Total 32,5 µA. $1000/0{,}0325 = 30\,800$ h, soit 3,5 ans, moins l'usure de la pile elle-même.
+@part Projets | Trois programmes complets, testés sur la puce simulée.
+# projet1 | Tachymètre | Projet 1 : mesurer une vitesse de rotation
+lead: Un aimant passe devant un capteur, deux fois par tour. Entre deux passages, quelques millisecondes. En les mesurant à 4 microsecondes près, on connaît la vitesse.
+but: Mesurer une période avec un minuteur et une interruption, et gérer l'arrêt.
+prep: Minuteurs et Interruptions.
+## 1. Compter ou chronométrer ?
+- **Compter** les impulsions pendant 0,5 s : à 1500 tr/min, on en voit 25. Une de plus ou de moins, et l'erreur est de 4 %.
+- **Chronométrer** une période : 20 ms, à 4 µs près. L'erreur tombe à 0,02 %.
+On chronomètre donc à basse vitesse. À très haute vitesse, c'est l'inverse.
+## 2. Agrandir le minuteur
+16 bits à 4 µs débordent au bout de 0,26 s. On compte les débordements dans une seconde variable, ce qui donne 32 bits. **Le piège** : le débordement peut arriver juste avant la lecture, et son interruption n'est pas encore passée. D'où le test du drapeau `TOV1`.
+@code projet1_tachymetre.c
+## 3. Lire le résultat
+Le banc d'essai simule 1500 tr/min, puis 3000, puis l'arrêt. Les valeurs sont exactes. Celle de 1500 ms, 2000 tr/min, tombe pendant le changement : la période mesurée est à cheval sur les deux vitesses.
+**L'arrêt est un cas à part** : sans impulsion, pas d'interruption, donc la dernière vitesse resterait affichée pour toujours. Le programme déclare l'arrêt après 0,5 s de silence.
+Et entre deux événements, la puce **dort**.
+## 4. Travaux
+- Moyenne les 4 dernières périodes. Que gagnes-tu, que perds-tu ?
+- Utilise l'entrée de capture `ICP1` : le matériel note l'instant tout seul, sans latence.
+- Quelle est la vitesse la plus basse mesurable ici ?
+# projet2 | Thermostat | Projet 2 : réguler une température, sans danger
+lead: Un chauffage oublié met le feu. Celui-ci tient 60 degrés, résiste à un courant d'air, et se coupe tout seul si son capteur est arraché.
+but: Assembler ADC, minuteur et PWM autour d'une sécurité.
+prep: ADC, PWM. La formation Théorie de commande explique le PI.
+## 1. Le montage
+Thermistance de 10 kΩ entre A0 et la masse, résistance de 10 kΩ entre A0 et le 5 V. La broche 6 commande la grille d'un MOSFET, qui commute une résistance chauffante en 12 V.
+La thermistance n'est pas droite. On retrouve la température par la formule B :
+= \frac1T = \frac{1}{298{,}15} + \frac1B\ln\frac{R}{R_0}
+> **Sécurité.** Reste en très basse tension (12 V). Ajoute un **fusible thermique** collé à la résistance : le programme n'est jamais la seule protection. Ne laisse pas le montage sans surveillance.
+## 2. Le programme
+@code projet2_thermostat.c
+- Le minuteur 1 donne un rythme exact de 100 ms. Le gain intégral en dépend.
+- 16 mesures moyennées réduisent le bruit.
+- L'intégrale s'arrête quand la sortie sature.
+## 3. Lire le résultat
+Face à une pièce simulée : montée à pleine puissance, puis approche sans dépassement. À 100 s, un courant d'air enlève 30 % de l'effet du chauffage : la température perd 2 degrés, puis le correcteur compense.
+**À 160 s, on arrache le fil.** L'ADC lit 1023. Un programme naïf en déduirait un froid polaire et chaufferait à fond. Celui-ci reconnaît une valeur **impossible**, coupe, et reste coupé jusqu'au redémarrage.
+## 4. Travaux
+- Ajoute un troisième défaut : 60 s à pleine puissance sans que la température monte.
+- Ajoute le chien de garde. Où le nourrir ?
+- Règle le gain pour atteindre 60 °C deux fois plus vite. Quel dépassement ?
+# projet3 | Trames | Projet 3 : des ordres qui ne se trompent pas
+lead: Un PC envoie des vitesses à un robot. Un parasite change un bit : 80 devient 208. Sans contrôle, le robot fonce. Avec une trame et un CRC, il refuse.
+but: Concevoir un protocole, le décoder par machine à états, et réagir au silence.
+prep: UART et Interruptions.
+## 1. La trame
+@table Octet | Contenu | Pourquoi
+1 | `0xAA` | Repérer le début
+2 | Longueur | Savoir où finir
+3… | Données | L'ordre
+Dernier | CRC-8 | Détecter une erreur
+@end
+Une simple somme rate deux erreurs qui se compensent, ou deux octets échangés. Le **CRC**, reste d'une division binaire, détecte toute erreur d'un bit et presque toutes les autres.
+## 2. Le programme
+@code projet3_trames.c
+- L'interruption ne fait que ranger l'octet : quelques microsecondes.
+- La machine à états avance d'un octet à la fois. Elle n'attend **jamais** la suite : la boucle reste libre.
+- Une longueur absurde ramène à l'attente. Sans ce test, une trame abîmée écrirait hors du tableau.
+## 3. Lire le résultat
+Le banc envoie une bonne trame, trois octets de bruit, une trame dont le CRC est faux, une bonne, puis un arrêt. Le programme ignore le bruit, rejette la mauvaise, et **se resynchronise tout seul**.
+Enfin, après 0,5 s de silence, il coupe les moteurs. Un câble débranché ne doit pas laisser un robot lancé.
+## 4. Travaux
+- Ajoute une réponse : « reçu » ou « rejeté ». Que doit faire le PC sans réponse ?
+- Que se passe-t-il si un octet de données vaut `0xAA` ? Et si un octet se perd ?
+- Écris l'émetteur en Python avec `pyserial`.
+@part Réviser | Pour l'examen et pour plus tard.
+# examen | Examen corrigé | Un sujet d'examen, corrigé
+lead: ATmega328P à 16 MHz, notice autorisée. Cherche avant d'ouvrir.
+but: Enchaîner les méthodes du cours.
+prep: Toutes les leçons.
+? 1. Écris en une ligne : mettre PD3 et PD6 à 1 sans toucher au reste. | `PORTD |= (1 << 3) | (1 << 6);`
+? 2. `DDRC = 0x0F; PORTC = 0x35;` Décris chaque broche de C0 à C5. | C0 à C3 en sortie : C0 = 1, C1 = 0, C2 = 1, C3 = 0. C4 et C5 en entrée, avec tirage (bits 4 et 5 à 1).
+? 3. Minuteur 2 (8 bits), interruption à 2 kHz. Réglage ? | 8000 cycles. Diviseur 32 (le minuteur 2 l'a) : 250, OCR2A = 249. Exact.
+? 4. Une boucle doit tourner à 400 Hz et contient 6 multiplications et 2 divisions en float. Quelle part du temps ? | $6\times154+2\times499 = 1922$ cycles. Par tour : 40 000. Environ 5 %.
+? 5. ADC avec référence 1,1 V, lecture 700, pont diviseur 100 k / 10 k. Tension de la batterie ? | $700\times1{,}1/1023 = 0{,}753$ V. Rapport 11 : 8,3 V.
+? 6. Que valent les trois octets d'une écriture I2C de 0x10 dans le registre 0x1B du capteur 0x68 ? | `0xD0`, `0x1B`, `0x10`.
+? 7. Trouve deux fautes : `int compteur; ISR(INT0_vect) { compteur++; _delay_ms(20); }` | Pas de `volatile`, et une attente dans une interruption. De plus, la lecture de `compteur` (2 octets) doit être protégée.
+? 8. PWM à 20 kHz pour un moteur, minuteur 1. TOP ? Combien de bits de réglage ? | $16\cdot10^6/20\,000 = 800$ : TOP = 799. $\log_2 800 = 9{,}6$ bits.
+? 9. Le programme tient en flash, mais la puce redémarre sans cesse. Quatre causes possibles ? | Chien de garde non nourri, interruption autorisée sans routine, pile qui déborde, alimentation qui s'effondre (moteur, radio).
+? 10. Mesure de 50 à 5000 tr/min avec une impulsion par tour. Compter ou chronométrer ? | Chronométrer : à 50 tr/min, une impulsion toutes les 1,2 s. À 5000, 12 ms, encore très bien mesurées à 4 µs près.
+# memo | Formulaire | Formulaire et glossaire
+lead: L'essentiel, sur une page.
+but: Retrouver un réglage en dix secondes.
+prep: Rien.
+## Formules
+@table Sujet | Formule
+Minuteur CTC | $f = F/(N(OCR+1))$
+PWM rapide | $f = F/(N(TOP+1))$
+ADC | $V = N\,V_{ref}/1023$
+UART, U2X = 1 | $UBRR = F/(8\,b) - 1$
+Durée d'un octet UART | $10/b$
+Montée I2C | $0{,}85\,RC$
+Courant moyen | $\sum I_k t_k/T$
+@end
+## Registres de l'ATmega328P
+@table Bloc | Registres
+Broches | `DDRx`, `PORTx`, `PINx`
+Minuteur 0 | `TCCR0A`, `TCCR0B`, `TCNT0`, `OCR0A`, `TIMSK0`
+Interruption externe | `EICRA`, `EIMSK`
+ADC | `ADMUX`, `ADCSRA`, `ADC`
+UART | `UBRR0`, `UCSR0A/B/C`, `UDR0`
+SPI | `SPCR`, `SPSR`, `SPDR`
+I2C | `TWBR`, `TWCR`, `TWDR`, `TWSR`
+Sommeil | `SMCR`
+@end
+## Diagnostic
+@table Symptôme | Cherche
+Rien ne se passe | Horloge, alimentation, reset, direction de la broche
+Délais faux d'un facteur 8 | Fusible d'horloge ou `F_CPU`
+Variable qui ne change jamais | `volatile`
+Valeur folle, rarement | Lecture non protégée
+Redémarrages | Pile, chien de garde, alimentation
+@end
+## Glossaire
+@table Mot | Sens | En anglais
+Registre | Case mémoire reliée au matériel | register
+Masque | Nombre qui choisit des bits | bit mask
+Diviseur | Ralentit l'horloge d'un minuteur | prescaler
+Rapport cyclique | Part du temps à 1 | duty cycle
+Tirage | Résistance qui fixe le repos | pull-up
+Chien de garde | Minuteur qui redémarre la puce | watchdog
+Rebond | Contacts répétés d'un bouton | bounce
+Latence | Délai entre événement et réaction | latency
+@end
